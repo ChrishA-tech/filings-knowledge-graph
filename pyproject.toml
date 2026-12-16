@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "filings-knowledge-graph"
+version = "0.1.0"
+description = "Knowledge graph of companies, people, relationships and filing events from live SEC EDGAR data"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = []
+
+[project.scripts]
+filings-knowledge-graph = "filings_knowledge_graph.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
