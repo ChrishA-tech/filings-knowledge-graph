@@ -1,0 +1,9 @@
+.git
+.github
+output
+tests
+__pycache__
+*.pyc
+.coverage
+htmlcov
+.venv

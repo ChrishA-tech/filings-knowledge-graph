@@ -1,0 +1,111 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >-
+  Filings knowledge graph API. Lambda plus API Gateway, optional S3
+  report storage and DynamoDB graph storage. Not deployed by this
+  repository; deploy only with your own AWS account and budget alarm.
+
+Globals:
+  Function:
+    Runtime: python3.12
+    MemorySize: 512
+    Timeout: 60
+    Tracing: Active
+
+Parameters:
+  StageName:
+    Type: String
+    Default: prod
+    AllowedValues: [dev, prod]
+
+Resources:
+  GraphApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: !Ref StageName
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 5
+        ThrottlingRateLimit: 2
+
+  ReportBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-reports
+            Status: Enabled
+            Prefix: reports/
+            ExpirationInDays: 90
+
+  GraphTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: sk
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+
+  GraphFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: filings_knowledge_graph.lambda_handler.handler
+      Environment:
+        Variables:
+          REPORT_BUCKET: !Ref ReportBucket
+          GRAPH_TABLE: !Ref GraphTable
+      Policies:
+        - S3CrudPolicy:
+            BucketName: !Ref ReportBucket
+        - DynamoDBCrudPolicy:
+            TableName: !Ref GraphTable
+      Events:
+        Health:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref GraphApi
+            Path: /health
+            Method: GET
+        BuildGraph:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref GraphApi
+            Path: /graph
+            Method: POST
+
+  FunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${GraphFunction}
+      RetentionInDays: 14
+
+Outputs:
+  ApiUrl:
+    Description: API base URL
+    Value: !Sub https://${GraphApi}.execute-api.${AWS::Region}.amazonaws.com/${StageName}
+  ReportBucketName:
+    Description: S3 bucket for report JSON
+    Value: !Ref ReportBucket
+  GraphTableName:
+    Description: DynamoDB table for graph items
+    Value: !Ref GraphTable

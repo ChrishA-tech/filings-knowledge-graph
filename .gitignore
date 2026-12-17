@@ -5,3 +5,5 @@ htmlcov/
 output/
 .venv/
 *.egg-info/
+.aws-sam/
+samconfig.toml

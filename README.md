@@ -145,9 +145,67 @@ matched the graph.
 | `graph.py` | Nodes, provenance carrying edges, neighbours, path, degree, timeline |
 | `evaluate.py` | Source fidelity evaluation, coverage and error analysis |
 | `cli.py` | Command line entry point, JSON and Markdown report output |
+| `lambda_handler.py` | Lambda entry point, API Gateway style routing, request caps, JSON errors |
+| `aws_adapters.py` | Optional S3 report storage and DynamoDB graph storage, lazy boto3 |
 
 Design decisions and the challenge pass behind them are recorded in
 [DESIGN.md](DESIGN.md).
+
+## AWS-ready architecture
+
+This repository is AWS-ready. It is not deployed, and no AWS
+account was used to build or test this layer. Local tests use fake
+AWS clients labelled test-only in `tests/test_aws_ready.py`. The
+live SEC EDGAR data path is unchanged: the Lambda handler calls the
+same `build_report` as the CLI, so a deployed run fetches EDGAR at
+request time with the same pacing, validation and provenance.
+
+| Piece | Choice | Why |
+| --- | --- | --- |
+| Compute | Lambda, Python 3.12, 512 MB, 60 second timeout | One request builds one graph, no server to run |
+| API | API Gateway HTTP API, throttled at 2 requests per second, burst 5 | Simple routes, built in cost guardrail |
+| Report storage | S3, encrypted, public access blocked, reports expire after 90 days | Report JSON is a document, not a query target |
+| Graph storage | DynamoDB on demand, single table, pk run plus node, sk NODE or EDGE | Neighbours of one node in one query |
+| Infrastructure | AWS SAM template, `template.yaml` | Smallest template that names every resource |
+| Container | `Dockerfile` on the Lambda Python base image | Same handler, container deployment option |
+| Logs | CloudWatch log group, 14 day retention | Bounded log cost |
+
+Routes: `GET /health` returns status without calling EDGAR or
+storage. `POST /graph` accepts JSON such as
+`{"tickers": ["AAPL", "MSFT"], "filings_per_company": 25}` and
+returns the report, plus storage receipts when `REPORT_BUCKET`
+and `GRAPH_TABLE` are set. Request caps are cost and fair access
+guardrails: at most 5 companies, 25 filings and 5 ownership
+documents per company. Invalid input returns 400, storage failure
+502, unknown route 404, always as JSON without a stack trace.
+
+Deployment steps, for your own AWS account only:
+
+1. Set an AWS Budgets alarm first. Nothing here needs spend to
+   evaluate locally.
+2. Install the AWS SAM CLI and configure credentials outside this
+   repository. No credentials belong in code or template files.
+3. Run `sam build` then `sam deploy --guided` and review every
+   resource before confirming.
+4. Call `GET /health`, then one small `POST /graph`, and check the
+   S3 report, DynamoDB items and CloudWatch logs.
+5. Delete the stack with `sam delete` when finished evaluating.
+
+Cost guardrails in the template: API throttling, request caps in
+the handler, DynamoDB on demand billing, S3 lifecycle expiry, log
+retention, and least privilege policies scoped to the one bucket
+and one table. These bound cost, they do not make it zero: Lambda,
+API Gateway, S3, DynamoDB and CloudWatch can all bill beyond free
+tier allowances, so the budget alarm in step 1 matters.
+
+Error analysis for this layer: the main risks are a slow EDGAR
+response hitting the 60 second Lambda timeout on a 5 company
+request, DynamoDB item writes being one call per node and edge
+(216 calls for the verified run size, fine at this scale, batch
+writes are the next step if company count grows), and report JSON
+size in the API response for large graphs, which is why S3 storage
+exists. None of these were measured on AWS, because nothing was
+deployed; they are stated as design limits, not results.
 
 ## Tests
 
@@ -155,11 +213,15 @@ Design decisions and the challenge pass behind them are recorded in
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 ```
 
-14 tests, all passing, with 86 percent statement coverage of the
-source package measured with coverage.py. Test fixtures are tiny,
-labelled as fixtures in the test file, and never used as project
-data or in reported metrics. CI runs the same test command on every
-push and pull request.
+25 tests, all passing: 14 core tests plus 11 AWS layer tests with
+fake AWS clients. The core package measured 86 percent statement
+coverage with coverage.py before the AWS layer was added; coverage
+was not remeasured for the AWS layer in the environment where it
+was built, so no new coverage figure is claimed. Test fixtures are
+tiny, labelled as fixtures or test-only in the test files, and
+never used as project data or in reported metrics. CI runs the
+tests, checks the SAM template parses, and builds the Lambda
+container image on every push and pull request.
 
 ## Limitations
 
@@ -171,8 +233,12 @@ push and pull request.
 - Relationships such as auditor, subsidiary and signatory are not
   extracted, because they are not available as reliable structured
   fields in the endpoints used here.
-- The graph is held in memory and written as JSON. There is no
-  database or query server.
+- The graph is held in memory and written as JSON. The AWS layer
+  can store it in DynamoDB, but there is no deployed query server
+  and nothing in this repository has been deployed to AWS.
+- The AWS layer is untested against real AWS services. Adapters
+  are verified against fake clients only, and the container image
+  build is verified in CI, not by a deployed invocation.
 - EDGAR data quality is taken as given. Provenance lets any edge be
   traced back to its source document for checking.
 
