@@ -16,3 +16,9 @@ jobs:
         env:
           PYTHONPATH: src
         run: python -m unittest discover -s tests -v
+      - name: Validate SAM template parses
+        run: |
+          python -m pip install --quiet pyyaml
+          python -c "import yaml; yaml.add_multi_constructor('!', lambda l,s,n: None, Loader=yaml.SafeLoader); yaml.safe_load(open('template.yaml')); print('template.yaml parses')"
+      - name: Build Lambda container image
+        run: docker build -t filings-knowledge-graph:ci .
